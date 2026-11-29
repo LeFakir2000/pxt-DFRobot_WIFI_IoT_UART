@@ -318,7 +318,47 @@ namespace DFRobotWiFiIoTUART {
             ret = "OK"
         }
     }
+    
+let wifiReconnecting = false
 
+    /**
+     * Reconnect Wi-Fi using the existing configuration.
+     * Returns true if the Wi-Fi connection succeeds.
+     */
+    //% weight=98
+    //% blockId=WiFi_IoT_UART_wifi_reconnect
+    //% block="Reconnect Wi-Fi (HTTP)"
+    export function wifiReconnect(): boolean {
+        if (wifiReconnecting || !OBLOQ_SERIAL_INIT ||
+            OBLOQ_WIFI_SSID == "" || OBLOQ_WORKING_MODE_IS_MQTT) {
+            return false
+        }
+
+        wifiReconnecting = true
+        OBLOQ_WORKING_MODE_IS_STOP = true
+
+        Obloq_mark_reset("wifi")
+
+        OBLOQ_ANSWER_CMD = ""
+        OBLOQ_ANSWER_CONTENT = ""
+        OBLOQ_WRONG_TYPE = ""
+
+        let result = Obloq_connect_wifi()
+        let success = result == OBLOQ_ERROR_TYPE_IS_SUCCE
+
+        OBLOQ_WIFI_CONNECTED = success
+        OBLOQ_HTTP_INIT = success
+        OBLOQ_WORKING_MODE_IS_HTTP = true
+
+        if (!success) {
+            OBLOQ_WRONG_TYPE = "wifi reconnect failure"
+        }
+
+        OBLOQ_WORKING_MODE_IS_STOP = false
+        wifiReconnecting = false
+
+        return success
+    }
     function Obloq_mark_reset(type: string): void {
         if (type == "wifi") {
             OBLOQ_WIFI_IP = "0.0.0.0"
