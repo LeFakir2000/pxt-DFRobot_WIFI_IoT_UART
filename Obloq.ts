@@ -293,7 +293,7 @@ namespace DFRobotWiFiIoTUART {
      */
     //% weight=95
     //% blockId=WiFi_IoT_UART_ThingSpeak_Send
-    //% expandableArgumentMode="toggle"
+    //% expandableArgumentMode="enabled"
     //% inlineInputMode=external
     //% block="ThingSpeak send value1: %field1||value2: %field2|value3: %field3|value4: %field4|value5: %field5|value6: %field6|value7: %field7|value8: %field8"
     export function ThingSpeakSend(field1: string, field2?: string, field3?: string, field4?: string, field5?: string, field6?: string, field7?: string, field8?: string): void {
