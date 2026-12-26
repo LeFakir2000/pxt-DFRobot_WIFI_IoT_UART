@@ -228,26 +228,111 @@ namespace DFRobotWiFiIoTUART {
     export function ThingSpeakConfigure(KEY: string): void {
         microIoT_THINGSPEAK_KEY = KEY
     }
+    let autoReconnect = false
+    let retryPending = false
+    let retryGeneration = 0
+
+    function cancelRetries(): void {
+        retryPending = false
+        retryGeneration++
+    }
+
     /**
-    * ThingSpeak configured and sent data
-    * @param field1 ,eg: 2020
-    */
+     * Retry Wi-Fi after a ThingSpeak transport failure. Does not replay data.
+     */
+    //% weight=94
+    //% blockId=WiFi_IoT_UART_ThingSpeak_AutoReconnect
+    //% block="Automatic Wi-Fi reconnect (ThingSpeak) %enabled"
+    export function setThingSpeakAutoReconnect(enabled: boolean): void {
+        autoReconnect = enabled
+        if (!enabled) cancelRetries()
+    }
+
+    function scheduleReconnect(): void {
+        if (!autoReconnect || retryPending || OBLOQ_WORKING_MODE_IS_MQTT ||
+            !OBLOQ_SERIAL_INIT || OBLOQ_WIFI_SSID == "") return
+        retryPending = true
+        let generation = retryGeneration
+        control.inBackground(function () {
+            let waits = [30, 60, 300, 900, 1800, 3600]
+            let step = 0
+            while (generation == retryGeneration) {
+                if (OBLOQ_WORKING_MODE_IS_MQTT) {
+                    cancelRetries()
+                    return
+                }
+                if (wifiReconnecting || OBLOQ_HTTP_BUSY) {
+                    basic.pause(100)
+                    continue
+                }
+                if (wifiReconnect()) return
+                // Short sleeps allow A+B success or disabling retries to cancel promptly.
+                for (let i = 0; i < waits[step] && generation == retryGeneration; i++) {
+                    basic.pause(1000)
+                }
+                if (step < waits.length - 1) step++
+            }
+        })
+    }
+
+    function waitForThingSpeakReply(): string {
+        // Ignore unrelated UART events. Only the sending fiber waits.
+        for (let tick = 0; tick <= 100; tick++) {
+            let reply = OBLOQ_ANSWER_CMD
+            if (reply == "-1" || reply == "1" || reply == "WifiDisconnect" ||
+                reply == "WifiConnectFailure" || (reply.length == 3 && parseInt(reply) >= 100)) {
+                return reply
+            }
+            if (tick < 100) basic.pause(100)
+        }
+        return ""
+    }
+
+    /**
+     * Send up to eight values in a single ThingSpeak update.
+     */
     //% weight=95
     //% blockId=WiFi_IoT_UART_ThingSpeak_Send
-    //% expandableArgumentMode="enabled"
-    //% inlineInputMode=inline
-    //% block="ThingSpeak send value1: %field1||value2: %field2|value3: %field3|value4: %field4|value5: %field5|value6: %field6|value7: %field7 value8: %field8" 
+    //% expandableArgumentMode="toggle"
+    //% inlineInputMode=external
+    //% block="ThingSpeak send value1: %field1||value2: %field2|value3: %field3|value4: %field4|value5: %field5|value6: %field6|value7: %field7|value8: %field8"
     export function ThingSpeakSend(field1: string, field2?: string, field3?: string, field4?: string, field5?: string, field6?: string, field7?: string, field8?: string): void {
-        while (OBLOQ_WORKING_MODE_IS_STOP) { basic.pause(20) }
-        if (!OBLOQ_HTTP_INIT)
-            //return OBLOQ_STR_TYPE_IS_NONE
+        while (wifiReconnecting || OBLOQ_HTTP_BUSY) basic.pause(20)
+        if (!OBLOQ_HTTP_INIT || !OBLOQ_SERIAL_INIT || OBLOQ_WORKING_MODE_IS_MQTT) {
+            scheduleReconnect()
+            return
+        }
 
-            if (!OBLOQ_SERIAL_INIT) {
-                Obloq_serial_init()
-            }
-        obloqWriteString("|3|1|http://" + OBLOQ_MQTT_EASY_IOT_SERVER_TK + "/update?api_key=" + microIoT_THINGSPEAK_KEY + "&field1=" + field1 + "&field2=" + field2 + "&field3=" + field3 + "|\r")
+        let values = [field1, field2, field3, field4, field5, field6, field7, field8]
+        let query = ""
+        for (let i = 0; i < values.length; i++) {
+            let value = values[i]
+            if (value == null || value == "") continue
+            let key = "&field" + (i + 1) + "="
+            // Older projects append &field4=... through &field8=... to value3.
+            if (query.indexOf(key) < 0) query += key + value
+        }
+        if (query == "") return
+        let request = "|3|1|http://" + OBLOQ_MQTT_EASY_IOT_SERVER_TK + "/update?api_key=" + microIoT_THINGSPEAK_KEY + query + "|\r"
+        if (!autoReconnect) {
+            obloqWriteString(request)
+            return
+        }
 
-        //return Obloq_http_wait_request(time)
+        OBLOQ_HTTP_BUSY = true
+        OBLOQ_WORKING_MODE_IS_STOP = true
+        OBLOQ_ANSWER_CMD = ""
+        obloqWriteString(request)
+        let reply = waitForThingSpeakReply()
+        OBLOQ_ANSWER_CMD = ""
+        OBLOQ_WORKING_MODE_IS_STOP = false
+        OBLOQ_HTTP_BUSY = false
+        if (reply == "" || reply == "-1" || reply == "WifiDisconnect" || reply == "WifiConnectFailure") {
+            scheduleReconnect()
+        } else if (reply != "1") {
+            // An HTTP status, even 200 with entry ID 0, proves reachability.
+            cancelRetries()
+        }
     }
     /**
      * IFTTT configuration
@@ -329,6 +414,7 @@ let wifiReconnecting = false
     //% blockId=WiFi_IoT_UART_wifi_reconnect
     //% block="Reconnect Wi-Fi (HTTP)"
     export function wifiReconnect(): boolean {
+        while (OBLOQ_HTTP_BUSY) basic.pause(20)
         if (wifiReconnecting || !OBLOQ_SERIAL_INIT ||
             OBLOQ_WIFI_SSID == "" || OBLOQ_WORKING_MODE_IS_MQTT) {
             return false
@@ -348,6 +434,7 @@ let wifiReconnecting = false
 
         OBLOQ_WIFI_CONNECTED = success
         OBLOQ_HTTP_INIT = success
+        if (success) cancelRetries()
         OBLOQ_WORKING_MODE_IS_HTTP = true
 
         if (!success) {
